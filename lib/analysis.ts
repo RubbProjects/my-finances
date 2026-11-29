@@ -50,8 +50,27 @@ function priceAt(prices: DayPrice[], date: string): number | null {
   return prices[res >= 0 ? res : 0].price;
 }
 
+// Puts a price series on today's scale. Some sources (Yahoo among them) return the old prices
+// divided by a split and others don't: if the series has a cliff that matches a recorded split
+// (the price drops by about its factor from one day to the next), the prices before it are
+// the old ones and are divided by that factor. A series that is already continuous is left alone.
+export function normalizeSplitPrices(prices: DayPrice[], factors: number[]): DayPrice[] {
+  const pending = factors.filter((f) => f > 0 && f !== 1);
+  if (pending.length === 0 || prices.length < 2) return prices;
+  const out = prices.map((p) => ({ ...p }));
+  for (let i = out.length - 1; i > 0; i--) {
+    const ratio = out[i - 1].price / out[i].price; // already normalized from the right
+    const k = pending.findIndex((f) => Math.abs(ratio / f - 1) < 0.25);
+    if (k < 0) continue;
+    const f = pending.splice(k, 1)[0];
+    for (let j = 0; j < i; j++) out[j].price /= f;
+    if (pending.length === 0) break;
+  }
+  return out;
+}
+
 // Value of an asset at the end of a day.
-// Yahoo returns old prices already adjusted for splits; so, for its assets,
+// Prices are on today's scale (see normalizeSplitPrices); so
 // we multiply by the splits that happened after that day.
 export function assetValueAt(
   asset: AssetInfo,
@@ -67,7 +86,7 @@ export function assetValueAt(
     if (o.date <= date) {
       if (o.type === "buy" || o.type === "split") unitCount += p;
       if (o.type === "sell") unitCount -= p;
-    } else if (o.type === "split" && asset.price_source === "yahoo") {
+    } else if (o.type === "split") {
       adjustment *= Number(o.factor ?? 1);
     }
   }
