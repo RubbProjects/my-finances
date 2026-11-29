@@ -1,6 +1,7 @@
 // Price and activity history used to draw charts (portfolio curve and per-asset trends)
 import {
   addDays,
+  normalizeSplitPrices,
   portfolioSeries,
   type AssetInfo,
   type DayPrice,
@@ -70,6 +71,13 @@ export async function fetchHistory(assets: AssetInfo[]): Promise<History> {
     }
     const clean = ops.map((o) => ({ ...o, amount: Number(o.amount), fee: Number(o.fee) }));
     if (clean.length === 0) return EMPTY_HISTORY;
+    // Prices from before a split may still be the old ones (cliff in the chart): same scale for all
+    for (const [id, list] of byAsset) {
+      const factors = clean
+        .filter((o) => o.asset_id === id && o.type === "split")
+        .map((o) => Number(o.factor ?? 1));
+      byAsset.set(id, normalizeSplitPrices(list, factors));
+    }
 
     const end = today();
     const start = clean[0].date;

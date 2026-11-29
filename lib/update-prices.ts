@@ -24,6 +24,26 @@ function download(
   return fetchHistory(a.ticker, from);
 }
 
+// True if the prices we already had for the same days differ a lot from the downloaded ones
+// (more than 20 %: more than any normal daily move, so it is a split or a reverse split).
+async function disagrees(
+  admin: SupabaseClient,
+  assetId: string,
+  downloaded: { date: string; price: number }[],
+): Promise<boolean> {
+  const { data } = await admin
+    .from("prices")
+    .select("date, price")
+    .eq("asset_id", assetId)
+    .gte("date", downloaded[0].date)
+    .lte("date", downloaded[downloaded.length - 1].date);
+  const saved = new Map((data ?? []).map((r) => [r.date as string, Number(r.price)]));
+  return downloaded.some((p) => {
+    const old = saved.get(p.date);
+    return old !== undefined && old > 0 && p.price > 0 && Math.abs(old / p.price - 1) > 0.2;
+  });
+}
+
 // "staleOnly": skips the assets updated recently (Yahoo ones within the hour, funds within six hours),
 // so the hourly refresh and the app opening do the minimum work. The button updates everything.
 export async function updatePrices(
@@ -75,9 +95,18 @@ export async function updatePrices(
       }
       if (prices.length === 0) throw new Error("The source returned no prices");
 
+      let toSave = prices;
+      // After a split, the source returns the whole history already divided, but the
+      // prices we saved before it are still the old ones (a cliff of -98% in the charts).
+      // If the saved prices of the same days don't match, we download the whole history again.
+      if (first?.date && (await disagrees(admin, a.id, prices))) {
+        const full = await download({ ...a, currency: assetCurrency }, new Date(first.date));
+        if (full.prices.length > 0) toSave = full.prices;
+      }
+
       // We save in blocks (if there was already a price that day, it's replaced)
-      for (let i = 0; i < prices.length; i += 500) {
-        const rows = prices
+      for (let i = 0; i < toSave.length; i += 500) {
+        const rows = toSave
           .slice(i, i + 500)
           .map((p) => ({ asset_id: a.id, date: p.date, price: p.price }));
         const { error: e } = await admin
